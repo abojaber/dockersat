@@ -1,0 +1,60 @@
+# FreeIPA server.
+#
+# Joins the shared external network `mp_integration_net` so midPoint can reach
+# it as `freeipa-server:389` permanently. Create the network once before the
+# first `up` (idempotent):
+#
+#     docker network create mp_integration_net
+#
+# `freeipa-net` is kept as a second network for the Samba AD trust experiments
+# documented in the root README.
+
+services:
+  freeipa-server:
+    image: freeipa/freeipa-server:almalinux-10
+    hostname: ipa.example.test
+    container_name: freeipa-server
+    entrypoint: /bin/bash
+    command: >
+      -c "
+        mount -o remount,rw /sys/fs/cgroup 2>/dev/null;
+        exec /usr/local/sbin/init
+      "
+    environment:
+      # Set FREEIPA_PASSWORD before first run for unattended install.
+      # After installation, the var is ignored on subsequent starts.
+      # Example: FREEIPA_PASSWORD=mySecret123 docker compose up
+      - PASSWORD=${FREEIPA_PASSWORD:-}
+      - IPA_SERVER_INSTALL_OPTS=${IPA_SERVER_INSTALL_OPTS:--U -r EXAMPLE.TEST}
+    tmpfs:
+      - /tmp
+      - /var/log/journal
+    cap_add:
+      - SYS_ADMIN
+      - NET_ADMIN
+      - AUDIT_WRITE
+      - SYS_PTRACE
+    volumes:
+      - freeipa-data:/data
+    ports:
+      - "80:80"
+      - "443:443"
+      - "389:389"
+      - "636:636"
+      - "8888:88"
+      - "8888:88/udp"
+      - "4640:464"
+      - "4640:464/udp"
+    restart: unless-stopped
+    networks:
+      - freeipa-net
+      - mp_integration_net
+
+volumes:
+  freeipa-data:
+
+networks:
+  freeipa-net:
+    driver: bridge
+  mp_integration_net:
+    external: true

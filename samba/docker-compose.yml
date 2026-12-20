@@ -1,0 +1,38 @@
+services:
+  samba-ad:
+    image: diegogslomp/samba-ad-dc:latest
+    container_name: dc1
+    hostname: dc1
+    domainname: ad.example.test
+    restart: unless-stopped
+    privileged: true
+    environment:
+      REALM: "${SAMBA_REALM:-AD.EXAMPLE.TEST}"
+      DOMAIN: "${SAMBA_DOMAIN:-AD}"
+      ADMIN_PASS: "${SAMBA_ADMIN_PASSWORD}"
+      DNS_FORWARDER: "${SAMBA_DNS_FORWARDER:-8.8.8.8}"
+    ports:
+      - "389:389"
+      - "636:636"
+      - "88:88/udp"
+      - "464:464/udp"
+      - "135:135"
+      - "445:445"
+      - "139:139"
+      - "3268:3268"
+      - "3269:3269"
+    volumes:
+      - samba_etc:/usr/local/samba/etc
+      - samba_private:/usr/local/samba/private
+      - samba_var:/usr/local/samba/var
+    networks:
+      - samba-net
+
+volumes:
+  samba_etc:
+  samba_private:
+  samba_var:
+
+networks:
+  samba-net:
+    driver: bridge
