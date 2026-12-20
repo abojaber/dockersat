@@ -33,7 +33,11 @@ docker compose version
 | `nocoDB/` | NocoDB | `docker compose -f nocoDB/docker-compose.yml up -d` |
 | `dataiku/` | Dataiku | `docker compose -f dataiku/docker-compose.yml up -d` |
 | `midpoint/` | midPoint and PostgreSQL | See [midPoint](#midpoint) |
-| `dotnet/` | .NET application | `docker compose -f dotnet/compose.yml up -d` |
+| `dotnet/` | .NET console application | `docker build -t dockersat-dotnet dotnet && docker run --rm -it dockersat-dotnet` |
+| `freeIPA/` | FreeIPA identity server | `docker compose -f freeIPA/docker-compose.yml up -d` |
+| `samba/` | Samba Active Directory Domain Controller | `docker compose -f samba/docker-compose.yml up -d` |
+| `logstash/` | Logstash event processing | `docker compose -f logstash/docker-compose.yml up -d` |
+| `postgresql/` | PostgreSQL database example | `docker build -f postgresql/dockerfile -t dockersat-postgres postgresql` |
 
 ## General usage
 
