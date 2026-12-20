@@ -1,0 +1,131 @@
+# midPoint evaluation stack.
+#
+# All services sit on the shared external network `mp_integration_net`, which is
+# also joined by docker-compose.freeipa.yml. Create it once before the first
+# `up` (idempotent):
+#
+#     docker network create mp_integration_net
+#
+# Using a fixed external network instead of a compose-generated one avoids the
+# name drifting with the project directory (the old `midpoint-quickstart-*_net`
+# leftovers) and means FreeIPA is reachable as `freeipa-server` with no
+# `docker network connect` step to redo after every `compose down`.
+
+services:
+  midpoint_data:
+    image: postgres:16-alpine
+    environment:
+      - POSTGRES_PASSWORD=db.secret.pw.007
+      - POSTGRES_USER=midpoint
+      - POSTGRES_INITDB_ARGS=--lc-collate=en_US.utf8 --lc-ctype=en_US.utf8
+    networks:
+      - mp_integration_net
+    volumes:
+      - midpoint_data:/var/lib/postgresql/data
+
+  # MP_VER is PINNED. `latest` moved under this deployment more than once, and
+  # a midPoint upgrade migrates the repository schema ONE WAY - a container that
+  # comes back on a newer tag has already rewritten the database by the time you
+  # notice. Change this deliberately, with a database backup, never by drift.
+  # The pin must match the version that is RUNNING (About page, or
+  # `docker inspect --format '{{.Config.Image}}' <container>`); pinning BELOW a
+  # repository that has already been migrated will not start.
+  data_init:
+    image: evolveum/midpoint:${MP_VER:-4.10.1}-alpine
+    command: >
+      bash -c "
+      cd /opt/midpoint ;
+      bin/midpoint.sh init-native ;
+      echo ' - - - - - - ' ;
+      bin/ninja.sh -B info >/dev/null 2>/tmp/ninja.log ;
+      grep -q \"ERROR\" /tmp/ninja.log && (
+      bin/ninja.sh run-sql --create --mode REPOSITORY  ;
+      bin/ninja.sh run-sql --create --mode AUDIT
+      ) ||
+      echo -e '\\n Repository init is not needed...' ;
+      "
+    depends_on:
+      - midpoint_data
+    environment:
+      - MP_SET_midpoint_repository_jdbcUsername=midpoint
+      - MP_SET_midpoint_repository_jdbcPassword=db.secret.pw.007
+      - MP_SET_midpoint_repository_jdbcUrl=jdbc:postgresql://midpoint_data:5432/midpoint
+      - MP_SET_midpoint_repository_database=postgresql
+      - MP_INIT_CFG=/opt/midpoint/var
+    networks:
+      - mp_integration_net
+    volumes:
+      - midpoint_home:/opt/midpoint/var
+
+  midpoint_server:
+    image: evolveum/midpoint:${MP_VER:-4.10.1}-alpine
+    depends_on:
+      data_init:
+        condition: service_completed_successfully
+      midpoint_data:
+        condition: service_started
+    command: ["/opt/midpoint/bin/midpoint.sh", "container"]
+    # The container limit must stay comfortably ABOVE the Java heap (MP_HEAP):
+    # metaspace, code cache, ~100 thread stacks, NIO direct buffers and the
+    # JDBC driver all live outside the heap. The old setting was
+    # mem_limit 4g + -Xmx4g, i.e. zero headroom - the JVM was allowed to grow
+    # the heap until it filled the whole cgroup. Rule of thumb: heap <= limit
+    # minus ~1.5g. Docker Desktop's VM must itself have more RAM than
+    # MP_MEM_LIMIT (Settings -> Resources), or the VM's OOM killer takes the
+    # container down instead (exit code 137).
+    mem_limit: ${MP_MEM_LIMIT:-6g}
+    restart: unless-stopped
+    ports:
+      - 8080:8080
+    # The container has its OWN /etc/hosts - the entry you added on the Mac does
+    # not reach it. AD_HOST_MAP (repo-root .env, written by
+    # ad-integration/scripts/01-prepare-midpoint.sh) is what makes the domain
+    # controller's FQDN resolve in here. It must be the FQDN, not the IP: the DC
+    # certificate has no IP SubjectAltName, so an IP connection fails Java's
+    # hostname verification however the truststore is set up.
+    # NOTE: extra_hosts is applied by `up -d`, NOT by `restart`.
+    extra_hosts:
+      - "${AD_HOST_MAP:-ad-not-configured.invalid:127.0.0.1}"
+    environment:
+      # MP_EXTRA_JAVA_OPTS comes from the repo-root .env - used to point the
+      # JVM at a persisted truststore (see abp-integration/scripts/07-trust-ca.sh).
+      #
+      # OOM diagnostics:
+      #   HeapDumpOnOutOfMemoryError -> /workspace/java_pid1.hprof (bind mount,
+      #     so the dump lands in ./workspace on the host; it is as large as the
+      #     live heap, and the JVM will NOT overwrite an existing file - move
+      #     or delete the old dump after analysing it).
+      #   ExitOnOutOfMemoryError -> die instead of limping on with a corrupt
+      #     heap; `restart: unless-stopped` then brings midPoint back up.
+      #     (A JVM that keeps running after a heap OOM is what produced the
+      #     cascade of "Error sending periodic event" / Catalina failures.)
+      #   -Xlog:gc* -> var/log/gc.log shows whether the heap ramps steadily
+      #     (leak / unbounded result set) or spikes (one huge request).
+      - >-
+        JAVA_OPTS=-Xms1g -Xmx${MP_HEAP:-5g}
+        -XX:MaxMetaspaceSize=512m
+        -XX:+HeapDumpOnOutOfMemoryError
+        -XX:HeapDumpPath=/workspace/
+        -XX:+ExitOnOutOfMemoryError
+        -Xlog:gc*:file=/opt/midpoint/var/log/gc.log:time,uptime,level:filecount=5,filesize=20M
+        ${MP_EXTRA_JAVA_OPTS:-}
+      - MP_SET_midpoint_repository_jdbcUsername=midpoint
+      - MP_SET_midpoint_repository_jdbcPassword=db.secret.pw.007
+      - MP_SET_midpoint_repository_jdbcUrl=jdbc:postgresql://midpoint_data:5432/midpoint
+      - MP_SET_midpoint_repository_database=postgresql
+      - MP_SET_midpoint_administrator_initialPassword=qwe123QWE
+      - MP_UNSET_midpoint_repository_hibernateHbm2ddl=1
+      - MP_NO_ENV_COMPAT=1
+    networks:
+      - mp_integration_net
+    volumes:
+      - midpoint_home:/opt/midpoint/var
+      - ./workspace:/workspace/
+
+networks:
+  mp_integration_net:
+    external: true
+
+volumes:
+  midpoint_data:
+  midpoint_home:
